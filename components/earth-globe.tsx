@@ -55,12 +55,45 @@ const ARC_PAIRS: Array<[string, string]> = [
 ]
 
 function project(lat: number, lng: number, rot: number) {
-  const phi = (lat * Math.PI) / 180
-  const theta = ((lng + rot) * Math.PI) / 180
-  const x = Math.cos(phi) * Math.sin(theta)
-  const y = -Math.sin(phi)
-  const z = Math.cos(phi) * Math.cos(theta) // > 0 = front-facing
+  const latRad = (lat * Math.PI) / 180
+
+  // 🔥 THIS IS THE REAL FIX
+  const TEXTURE_OFFSET = -100
+
+  const lonRad = ((lng + rot + TEXTURE_OFFSET) * Math.PI) / 180
+
+  const x = Math.cos(latRad) * Math.sin(lonRad)
+  const y = Math.sin(latRad)
+  const z = Math.cos(latRad) * Math.cos(lonRad)
+
   return { x, y, z }
+}
+
+function normalize(v: { x: number; y: number; z: number }) {
+  const len = Math.hypot(v.x, v.y, v.z)
+  return len === 0 ? { x: 0, y: 0, z: 0 } : { x: v.x / len, y: v.y / len, z: v.z / len }
+}
+
+function geodesicPoints(
+  a: { x: number; y: number; z: number },
+  b: { x: number; y: number; z: number },
+  steps = 24,
+) {
+  const dot = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z))
+  const omega = Math.acos(dot)
+  if (omega < 0.001) return [a, b]
+
+  const sinOmega = Math.sin(omega)
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const t = i / steps
+    const kA = Math.sin((1 - t) * omega) / sinOmega
+    const kB = Math.sin(t * omega) / sinOmega
+    return normalize({
+      x: kA * a.x + kB * b.x,
+      y: kA * a.y + kB * b.y,
+      z: kA * a.z + kB * b.z,
+    })
+  })
 }
 
 const LAT_LINES = [-60, -30, 0, 30, 60]
@@ -122,7 +155,7 @@ export function EarthGlobe({ size = 380, className = "" }: EarthGlobeProps) {
 
   const stageSize = size * 1.45
   const toStageX = (x: number) => stageSize / 2 + x * size * R_FRAC
-  const toStageY = (y: number) => stageSize / 2 + y * size * R_FRAC
+  const toStageY = (y: number) => stageSize / 2 - y * size * R_FRAC
 
   // SVG wireframe constants — viewBox 0..200, sphere center (100,100), radius 92.
   // 92/100 = 0.92 of half-width = 0.46 of full size → matches R_FRAC perfectly.
@@ -188,97 +221,95 @@ export function EarthGlobe({ size = 380, className = "" }: EarthGlobeProps) {
           <div className="earth-ring inner" />
         </div>
 
-        {/* Wireframe sphere */}
-        <motion.svg
+        <motion.div
           initial={{ scale: 0.9, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           transition={{ duration: 1.1, ease: "easeOut" }}
-          viewBox="0 0 200 200"
-          width={size}
-          height={size}
-          className="float-soft block"
+          className="relative h-full w-full"
           style={{ animation: "float-soft 6s ease-in-out infinite" }}
         >
-          <defs>
-            <radialGradient id="sphereGrad" cx="32%" cy="28%" r="78%">
-              <stop offset="0%" stopColor="oklch(0.86 0.05 75)" />
-              <stop offset="40%" stopColor="oklch(0.65 0.13 55)" />
-              <stop offset="78%" stopColor="oklch(0.4 0.09 35)" />
-              <stop offset="100%" stopColor="oklch(0.25 0.05 30)" />
-            </radialGradient>
-            <radialGradient id="specGrad" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="rgba(255,255,255,0.32)" />
-              <stop offset="60%" stopColor="rgba(255,255,255,0.05)" />
-              <stop offset="100%" stopColor="rgba(255,255,255,0)" />
-            </radialGradient>
-          </defs>
-
-          {/* Sphere body */}
-          <circle
-            cx={SVG_CX}
-            cy={SVG_CY}
-            r={SVG_R}
-            fill="url(#sphereGrad)"
+          <div
+            className="earth-sphere absolute inset-0 rounded-full overflow-hidden"
+            style={{
+              animation: "none",
+              backgroundPosition: `center center, ${(-rotation / 360) * 100}% center`,
+            }}
           />
 
-          {/* Latitude rings (horizontal chords — stay still) */}
-          {LAT_LINES.map((phi) => {
-            const y = SVG_CY - SVG_R * Math.sin((phi * Math.PI) / 180)
-            const half = SVG_R * Math.cos((phi * Math.PI) / 180)
-            return (
-              <line
-                key={`lat-${phi}`}
-                x1={SVG_CX - half}
-                x2={SVG_CX + half}
-                y1={y}
-                y2={y}
-                stroke="oklch(0.92 0.02 75)"
-                strokeOpacity={phi === 0 ? 0.45 : 0.22}
-                strokeWidth={phi === 0 ? 0.7 : 0.45}
-              />
-            )
-          })}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 200 200"
+            width={size}
+            height={size}
+            className="pointer-events-none absolute inset-0"
+          >
+            <defs>
+              <radialGradient id="specGrad" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor="rgba(255,255,255,0.32)" />
+                <stop offset="60%" stopColor="rgba(255,255,255,0.05)" />
+                <stop offset="100%" stopColor="rgba(255,255,255,0)" />
+              </radialGradient>
+            </defs>
 
-          {/* Longitude meridians (ellipses — rotate with the globe) */}
-          {LNG_LINES.map((lambda) => {
-            const angle = ((lambda + rotation) * Math.PI) / 180
-            const rx = SVG_R * Math.abs(Math.sin(angle))
-            const front = Math.cos(angle) > 0
-            return (
-              <ellipse
-                key={`lng-${lambda}`}
-                cx={SVG_CX}
-                cy={SVG_CY}
-                rx={rx}
-                ry={SVG_R}
-                fill="none"
-                stroke="oklch(0.92 0.02 75)"
-                strokeOpacity={front ? 0.32 : 0.12}
-                strokeWidth={front ? 0.55 : 0.35}
-              />
-            )
-          })}
+            {/* Latitude rings (horizontal chords — stay still) */}
+            {LAT_LINES.map((phi) => {
+              const y = SVG_CY - SVG_R * Math.sin((phi * Math.PI) / 180)
+              const half = SVG_R * Math.cos((phi * Math.PI) / 180)
+              return (
+                <line
+                  key={`lat-${phi}`}
+                  x1={SVG_CX - half}
+                  x2={SVG_CX + half}
+                  y1={y}
+                  y2={y}
+                  stroke="rgba(255, 210, 135, 0.58)"
+                  strokeOpacity={phi === 0 ? 0.65 : 0.32}
+                  strokeWidth={phi === 0 ? 0.75 : 0.45}
+                />
+              )
+            })}
 
-          {/* Specular highlight (top-left) */}
-          <ellipse
-            cx={SVG_CX - 28}
-            cy={SVG_CY - 32}
-            rx={42}
-            ry={28}
-            fill="url(#specGrad)"
-          />
+            {/* Longitude meridians (ellipses — rotate with the globe) */}
+            {LNG_LINES.map((lambda) => {
+              const angle = ((lambda + rotation) * Math.PI) / 180
+              const rx = SVG_R * Math.abs(Math.sin(angle))
+              const front = Math.cos(angle) > 0
+              return (
+                <ellipse
+                  key={`lng-${lambda}`}
+                  cx={SVG_CX}
+                  cy={SVG_CY}
+                  rx={rx}
+                  ry={SVG_R}
+                  fill="none"
+                  stroke="rgba(255, 210, 135, 0.72)"
+                  strokeOpacity={front ? 0.45 : 0.2}
+                  strokeWidth={front ? 0.6 : 0.4}
+                />
+              )
+            })}
 
-          {/* Sphere edge / horizon */}
-          <circle
-            cx={SVG_CX}
-            cy={SVG_CY}
-            r={SVG_R}
-            fill="none"
-            stroke="oklch(0.78 0.17 55)"
-            strokeOpacity={0.55}
-            strokeWidth={0.9}
-          />
-        </motion.svg>
+            {/* Specular highlight (top-left) */}
+            <ellipse
+              cx={SVG_CX - 28}
+              cy={SVG_CY - 32}
+              rx={42}
+              ry={28}
+              fill="url(#specGrad)"
+            />
+
+            {/* Sphere edge / horizon */}
+            <circle
+              cx={SVG_CX}
+              cy={SVG_CY}
+              r={SVG_R}
+              fill="none"
+              stroke="rgba(255, 200, 140, 0.9)"
+              strokeOpacity={0.55}
+              strokeWidth={0.9}
+            />
+          </svg>
+        </motion.div>
       </div>
 
       {/* Animated flight-path arcs between accurate pin positions */}
@@ -293,6 +324,18 @@ export function EarthGlobe({ size = 380, className = "" }: EarthGlobeProps) {
             <stop offset="50%" stopColor="oklch(0.78 0.17 55)" stopOpacity="0.95" />
             <stop offset="100%" stopColor="oklch(0.78 0.17 55)" stopOpacity="0" />
           </linearGradient>
+          <marker
+            id="arcArrow"
+            viewBox="0 0 10 10"
+            refX="10"
+            refY="5"
+            markerUnits="strokeWidth"
+            markerWidth="8"
+            markerHeight="8"
+            orient="auto"
+          >
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="rgba(255, 210, 135, 0.95)" />
+          </marker>
         </defs>
         {ARC_PAIRS.map(([a, b], i) => {
           const A = pinByName[a]
@@ -300,23 +343,21 @@ export function EarthGlobe({ size = 380, className = "" }: EarthGlobeProps) {
           if (!A || !B) return null
           if (!A.visible && !B.visible) return null
 
-          const ax = toStageX(A.x)
-          const ay = toStageY(A.y)
-          const bx = toStageX(B.x)
-          const by = toStageY(B.y)
-          const mx = (ax + bx) / 2
-          const my = Math.min(ay, by) - size * 0.18
-
+          const arcPoints = geodesicPoints(A, B, 22)
+            .map((point) => `${toStageX(point.x)} ${toStageY(point.y)}`)
+            .join(" L ")
           const arcOpacity = Math.min(A.opacity, B.opacity)
 
           return (
             <path
               key={`${a}-${b}`}
-              d={`M ${ax} ${ay} Q ${mx} ${my} ${bx} ${by}`}
+              d={`M ${arcPoints}`}
               fill="none"
               stroke="url(#arcGrad)"
+              markerEnd="url(#arcArrow)"
               strokeWidth={1.5}
               strokeLinecap="round"
+              strokeLinejoin="round"
               strokeDasharray="3 6"
               style={{
                 opacity: arcOpacity,
